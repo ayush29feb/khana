@@ -1,11 +1,11 @@
 import json
 import sys
-from datetime import datetime
+from datetime import datetime, time
 from typing import List, Optional
 
 import typer
 
-from food_tracker.db import get_session, DB_PATH
+from food_tracker.db import get_session, IMAGES_ROOT
 from food_tracker.models import FoodCatalog, Meal, PantryTransaction, TransactionReason
 from food_tracker.photo_utils import ingest_photo
 
@@ -93,7 +93,7 @@ def meal_add_home(
 
         # Ingest photo if provided
         if photo:
-            meal.photo_path = ingest_photo(DB_PATH, photo, "meals", meal.id)
+            meal.photo_path = ingest_photo(IMAGES_ROOT, photo, "meals", meal.id)
 
         # Create pantry transactions
         for entry, servings in catalog_entries:
@@ -150,7 +150,7 @@ def meal_add_restaurant(
         session.add(meal)
         session.flush()
         if photo:
-            meal.photo_path = ingest_photo(DB_PATH, photo, "meals", meal.id)
+            meal.photo_path = ingest_photo(IMAGES_ROOT, photo, "meals", meal.id)
         result = _meal_to_dict(meal, ingredients=[])
 
     typer.echo(json.dumps(result, default=str))
@@ -170,8 +170,12 @@ def meal_list(
             except ValueError:
                 typer.echo(json.dumps({"error": f"Invalid date format: {date}"}))
                 raise typer.Exit(code=1)
-            from sqlalchemy import func
-            query = query.filter(func.date(Meal.logged_at) == filter_date.isoformat())
+            # Range scan rather than date(logged_at): portable across backends
+            # and able to use idx_meals_logged_at.
+            query = query.filter(
+                Meal.logged_at >= datetime.combine(filter_date, time.min),
+                Meal.logged_at <= datetime.combine(filter_date, time.max),
+            )
         query = query.order_by(Meal.logged_at.desc()).limit(limit)
         meals = query.all()
         result = [_meal_to_dict(m) for m in meals]

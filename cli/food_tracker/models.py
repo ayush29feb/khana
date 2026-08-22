@@ -16,7 +16,7 @@ class FoodCatalog(Base):
 
     id = Column(Integer, primary_key=True)
     name = Column(String, nullable=False)
-    brand = Column(String, nullable=True)
+    brand = Column(String, nullable=False, default="", server_default="")
     serving_size_g = Column(Float, nullable=False)
     protein_per_serving = Column(Float, nullable=False)
     carbs_per_serving = Column(Float, nullable=False)
@@ -63,7 +63,12 @@ class PantryTransaction(Base):
     id = Column(Integer, primary_key=True)
     catalog_id = Column(Integer, ForeignKey("food_catalog.id"), nullable=False)
     delta = Column(Float, nullable=False)
-    reason = Column(SAEnum(TransactionReason), nullable=False)
+    reason = Column(
+        # Non-native so Postgres gets varchar + CHECK instead of a pg enum type,
+        # matching supabase/migrations.
+        SAEnum(TransactionReason, native_enum=False, length=7),
+        nullable=False,
+    )
     meal_id = Column(Integer, ForeignKey("meals.id"), nullable=True)
     occurred_at = Column(DateTime, nullable=False)
 

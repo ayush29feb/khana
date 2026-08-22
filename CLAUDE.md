@@ -5,12 +5,31 @@
 Use this guide when a user asks to set up Khana. Walk them through the steps in order, one at a time. Don't dump everything at once — guide them conversationally. **Never ask the user to run commands — always ask for permission and run them yourself.**
 
 **Trigger phrases:**
-- "first time" (e.g. "help me set up Khana for the first time") → skip Step 2 (no backup prompt)
-- "again" or re-setup context (e.g. "help me set up Khana again", "I'm setting up on a new machine") → include Step 2 and ask about backup data
+- "first time" (e.g. "help me set up Khana for the first time") → skip Step 2b (no data-import prompt)
+- "again" or re-setup context (e.g. "help me set up Khana again", "I'm setting up on a new machine") → include Step 2b and ask about existing data
 
-### Step 1 — Install dependencies
+### Step 1 — Connect the Supabase database
 
-Ask the user: "Can I run the setup script to install dependencies and initialize the database?"
+Khana stores everything in Supabase Postgres. Ask the user:
+
+> Do you already have a Supabase project for Khana? If so, paste its Postgres connection string — Supabase Dashboard → your project → **Connect** → **ORMs / Prisma**. Use the **session pooler** (port 5432).
+>
+> If you don't have one yet, create a free project at supabase.com first.
+
+Once they give you the connection string:
+
+1. Apply the schema. If they have the Supabase MCP connector enabled, use `apply_migration` with the contents of `supabase/migrations/*.sql`. Otherwise ask them to paste that SQL into the Supabase dashboard's SQL editor.
+2. Confirm the tables exist before moving on.
+
+**Never paste the connection string into chat, a commit, or any file other than `server/.env`** — it contains the database password.
+
+Tell the user: **Database connected.**
+
+---
+
+### Step 2 — Install dependencies
+
+Ask the user: "Can I run the setup script to install dependencies and wire up the database?"
 
 Once they confirm, run:
 
@@ -18,31 +37,36 @@ Once they confirm, run:
 ./setup.sh
 ```
 
-This script installs uv (Python package manager), all Python and Node dependencies, builds the server, creates `server/.env` with the correct database path, and initializes the database. It works regardless of where the repo was cloned.
+The script installs uv (Python package manager), all Python and Node dependencies, builds the server, writes `server/.env` with the connection string (it prompts for it if the file doesn't exist), and verifies the schema is reachable. It works regardless of where the repo was cloned.
 
-Tell the user: **Dependencies installed and database created.**
+Tell the user: **Dependencies installed and database verified.**
 
 ---
 
-### Step 2 — Restore backup data (re-setup only, skip for first-time)
+### Step 2b — Import existing data (re-setup only, skip for first-time)
 
-Ask the user: "Do you have a backup `data/` directory you'd like to restore? If so, where is it?"
+Ask the user: "Do you have data from a previous Khana install to bring over?"
 
 - If **no**: continue to the next step.
-- If **yes**: ask for the path, then ask permission to copy it:
+- If **an old SQLite database** (`data/food.db` from a pre-Supabase version): ask for its path, then preview and run the import:
 
 ```bash
 KHANA=$(git rev-parse --show-toplevel)
-cp -r /path/to/backup/data/. "$KHANA/data/"
+cd "$KHANA/cli" && uv run python scripts/migrate_sqlite_to_supabase.py /path/to/food.db --dry-run
 ```
 
-Replace `/path/to/backup/data/` with the path the user provided. After copying, confirm:
+Show the user the row counts, confirm, then re-run without `--dry-run`.
+
+- If **a backup `data/` directory** (photos): ask for the path, then ask permission to copy it:
 
 ```bash
-ls "$KHANA/data/"
+KHANA=$(git rev-parse --show-toplevel)
+cp -r /path/to/backup/data/images/. "$KHANA/data/images/"
 ```
 
-Tell the user: **Backup data restored.** Then continue.
+Image filenames are record IDs, so restore photos alongside the database rows they belong to — not one without the other.
+
+Tell the user: **Existing data restored.** Then continue.
 
 ---
 
@@ -204,7 +228,8 @@ All paths are relative to the repo root (wherever you cloned it). Run `git rev-p
 
 | Resource | Relative Path |
 |---|---|
-| Database | `data/food.db` |
+| Database | Supabase Postgres (`DATABASE_URL` in `server/.env`) |
+| Schema | `supabase/migrations/` |
 | Images | `data/images/{meals\|catalog}/{id}.jpg` |
 | CLI | `cli/` |
 | Server | `server/` |
@@ -385,18 +410,31 @@ khana catalog update <ID> --protein 6 --carbs 2 --fat 4.5 --calories 70
 
 ### Server starts but returns no data
 
-Check `server/.env` — `DATABASE_URL` must be `file:///absolute/path/to/data/food.db`. A relative path silently creates a new empty DB.
-
-### Dashboard blank / `GoalsViewQuery` Unexpected error
-
-The database file exists but has no tables. Fix by re-running the CLI init (which creates tables via SQLAlchemy) then restarting the server:
+Check `server/.env` — `DATABASE_URL` must be the Supabase Postgres connection string, and it must point at the right project. Verify the CLI can reach it:
 
 ```bash
 KHANA=$(git rev-parse --show-toplevel)
-cd "$KHANA/cli" && KHANA="$KHANA" uv run khana catalog list > /dev/null
+cd "$KHANA/cli" && uv run khana catalog list
 ```
 
-Then restart the server.
+### Dashboard blank / `GoalsViewQuery` Unexpected error
+
+Usually the schema hasn't been applied to the project. The CLI names whatever is missing:
+
+```bash
+KHANA=$(git rev-parse --show-toplevel)
+cd "$KHANA/cli" && uv run khana catalog list
+```
+
+Fix by applying `supabase/migrations/*.sql` (Supabase MCP `apply_migration`, the dashboard SQL editor, or `supabase db push`), then restart the server.
+
+### `Tenant or user not found` / connection refused / timeouts
+
+The connection string is wrong or the project is paused. Free Supabase projects pause after inactivity — open the dashboard and resume it. Prefer the **session pooler** (port 5432); if using the transaction pooler (6543), the URL needs `?pgbouncer=true`.
+
+### `password authentication failed`
+
+The password in `DATABASE_URL` is stale. Reset it in the Supabase dashboard (Settings → Database) and update `server/.env`. Never echo the connection string into chat.
 
 ### `uv: command not found`
 

@@ -1,56 +1,41 @@
-import { PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
 import { buildConnection, fromGlobalId, toGlobalId } from '../relay.js';
-import { mealToGql } from './meals.js';
+import { DBMeal, MEAL_COLS, dayRange, mealToGql } from './meals.js';
 
-function parseDate(s: string): Date {
-  return new Date(s.replace(' ', 'T').replace(/(\.\d{3})\d+/, '$1'));
-}
-
-// Raw queries return Date objects for date columns, strings for text columns
-function toDateStr(d: string | Date): string {
-  if (d instanceof Date) return d.toISOString().slice(0, 10);
-  return String(d).slice(0, 10);
-}
+// start_date/end_date are DATE columns rendered as 'YYYY-MM-DD' in SQL, so they
+// stay plain strings here rather than becoming Dates on the driver side.
+const GOAL_COLS = Prisma.sql`
+  id, name,
+  to_char(start_date, 'YYYY-MM-DD') AS start_date,
+  to_char(end_date,   'YYYY-MM-DD') AS end_date,
+  protein_g, carbs_g, fat_g, calories
+`;
 
 type DBGoal = {
   id: number;
   name: string;
-  start_date: string | Date;
-  end_date: string | Date;
+  start_date: string;
+  end_date: string;
   protein_g: number | null;
   carbs_g: number | null;
   fat_g: number | null;
   calories: number | null;
 };
 
-type DBMealRaw = {
-  id: number;
-  name: string;
-  logged_at: string;
-  protein_g: number;
-  carbs_g: number;
-  fat_g: number;
-  calories: number | null;
-  is_estimate: number | boolean;
-  notes: string | null;
-  photo_path: string | null;
-};
-
 function goalToGql(g: DBGoal) {
   return {
     ...g,
-    startDate: toDateStr(g.start_date),
-    endDate: toDateStr(g.end_date),
+    startDate: g.start_date,
+    endDate: g.end_date,
   };
 }
 
-async function getMealsInRange(prisma: PrismaClient, goal: DBGoal): Promise<DBMealRaw[]> {
-  const start = toDateStr(goal.start_date) + ' 00:00:00';
-  const end = toDateStr(goal.end_date) + ' 23:59:59.999999';
-  const cols = `id, name, substr(logged_at,1,23) as logged_at, protein_g, carbs_g, fat_g, calories, is_estimate, notes`;
-  return prisma.$queryRawUnsafe<DBMealRaw[]>(
-    `SELECT ${cols} FROM meals WHERE logged_at >= '${start}' AND logged_at <= '${end}' ORDER BY logged_at ASC`
-  );
+async function getMealsInRange(prisma: PrismaClient, goal: DBGoal): Promise<DBMeal[]> {
+  return prisma.$queryRaw<DBMeal[]>`
+    SELECT ${MEAL_COLS} FROM meals
+    WHERE ${dayRange(goal.start_date, goal.end_date)}
+    ORDER BY logged_at ASC
+  `;
 }
 
 async function computeProgress(prisma: PrismaClient, goal: DBGoal) {
@@ -65,8 +50,8 @@ async function computeProgress(prisma: PrismaClient, goal: DBGoal) {
 
 function computePace(goal: DBGoal, progress: { protein: number; carbs: number; fat: number; calories: number }) {
   const now = new Date();
-  const startMs = goal.start_date instanceof Date ? goal.start_date.getTime() : parseDate(String(goal.start_date)).getTime();
-  const endMs = goal.end_date instanceof Date ? goal.end_date.getTime() : parseDate(String(goal.end_date)).getTime();
+  const startMs = new Date(goal.start_date).getTime();
+  const endMs = new Date(goal.end_date).getTime();
   const totalMs = endMs - startMs + 86400000;
   const elapsedMs = Math.min(totalMs, Math.max(0, now.getTime() - startMs));
   const fraction = elapsedMs / totalMs;
@@ -107,25 +92,27 @@ export function goalResolvers(prisma: PrismaClient) {
     Query: {
       async activeGoals() {
         const today = new Date().toISOString().slice(0, 10);
-        const goals = await prisma.$queryRawUnsafe<DBGoal[]>(
-          `SELECT * FROM goals WHERE start_date <= '${today}' AND end_date >= '${today}' ORDER BY start_date DESC`
-        );
+        const goals = await prisma.$queryRaw<DBGoal[]>`
+          SELECT ${GOAL_COLS} FROM goals
+          WHERE start_date <= ${today}::date AND end_date >= ${today}::date
+          ORDER BY start_date DESC
+        `;
         return buildConnection(goals.map(goalToGql), 'Goal');
       },
 
       async goal(_: unknown, { id }: { id: string }) {
         const { id: numId } = fromGlobalId(id);
-        const rows = await prisma.$queryRawUnsafe<DBGoal[]>(
-          `SELECT * FROM goals WHERE id = ${numId}`
-        );
+        const rows = await prisma.$queryRaw<DBGoal[]>`
+          SELECT ${GOAL_COLS} FROM goals WHERE id = ${Number(numId)}
+        `;
         return rows[0] ? goalToGql(rows[0]) : null;
       },
 
       async goals(_: unknown, args: { first?: number; last?: number }) {
         const take = args.first ?? args.last ?? 50;
-        const goals = await prisma.$queryRawUnsafe<DBGoal[]>(
-          `SELECT * FROM goals ORDER BY start_date DESC LIMIT ${take}`
-        );
+        const goals = await prisma.$queryRaw<DBGoal[]>`
+          SELECT ${GOAL_COLS} FROM goals ORDER BY start_date DESC LIMIT ${take}
+        `;
         return buildConnection(goals.map(goalToGql), 'Goal');
       },
     },
@@ -150,12 +137,11 @@ export function goalResolvers(prisma: PrismaClient) {
       },
       async meals(g: DBGoal, args: { first?: number }) {
         const take = args.first ?? 50;
-        const start = toDateStr(g.start_date) + ' 00:00:00';
-        const end = toDateStr(g.end_date) + ' 23:59:59.999999';
-        const mcols = `id, name, substr(logged_at,1,23) as logged_at, protein_g, carbs_g, fat_g, calories, is_estimate, notes`;
-        const meals = await prisma.$queryRawUnsafe<DBMealRaw[]>(
-          `SELECT ${mcols} FROM meals WHERE logged_at >= '${start}' AND logged_at <= '${end}' ORDER BY logged_at DESC LIMIT ${take}`
-        );
+        const meals = await prisma.$queryRaw<DBMeal[]>`
+          SELECT ${MEAL_COLS} FROM meals
+          WHERE ${dayRange(g.start_date, g.end_date)}
+          ORDER BY logged_at DESC LIMIT ${take}
+        `;
         return buildConnection(meals.map(mealToGql), 'Meal');
       },
     },

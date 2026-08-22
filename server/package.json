@@ -8,6 +8,7 @@
     "build": "tsc",
     "start": "node --env-file=.env dist/index.js",
     "test": "vitest run",
+    "postinstall": "prisma generate",
     "db:generate": "prisma generate"
   },
   "dependencies": {

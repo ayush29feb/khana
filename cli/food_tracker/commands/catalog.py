@@ -5,7 +5,7 @@ from typing import Optional
 import typer
 from sqlalchemy.exc import IntegrityError
 
-from food_tracker.db import get_session, DB_PATH
+from food_tracker.db import get_session, IMAGES_ROOT
 from food_tracker.models import FoodCatalog
 from food_tracker.photo_utils import ingest_photo
 
@@ -62,7 +62,7 @@ def catalog_add(
             session.add(entry)
             session.flush()
             if label_photo:
-                entry.label_photo_path = ingest_photo(DB_PATH, label_photo, "catalog", entry.id)
+                entry.label_photo_path = ingest_photo(IMAGES_ROOT, label_photo, "catalog", entry.id)
             result = _entry_to_dict(entry)
         typer.echo(json.dumps(result, default=str))
     except IntegrityError:

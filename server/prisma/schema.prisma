@@ -3,9 +3,12 @@ generator client {
 }
 
 datasource db {
-  provider = "sqlite"
+  provider = "postgresql"
   url      = env("DATABASE_URL")
 }
+
+// The schema is owned by supabase/migrations — Prisma is a read-only client
+// here, so these models mirror that SQL rather than driving it.
 
 model FoodCatalog {
   id                   Int                 @id @default(autoincrement())
@@ -15,7 +18,7 @@ model FoodCatalog {
   protein_per_serving  Float
   carbs_per_serving    Float
   fat_per_serving      Float
-  calories_per_serving Float?
+  calories_per_serving Float
   health_notes         String?
   label_photo_path     String?
   category             String?
@@ -27,7 +30,7 @@ model FoodCatalog {
 
 model Meal {
   id           Int                 @id @default(autoincrement())
-  logged_at    String
+  logged_at    DateTime            @db.Timestamp(6)
   name         String
   protein_g    Float
   carbs_g      Float
@@ -38,6 +41,7 @@ model Meal {
   photo_path   String?
   transactions PantryTransaction[]
 
+  @@index([logged_at], name: "idx_meals_logged_at")
   @@map("meals")
 }
 
@@ -45,20 +49,21 @@ model PantryTransaction {
   id          Int         @id @default(autoincrement())
   catalog_id  Int
   delta       Float
-  reason      String
+  reason      String      @db.VarChar(7)
   meal_id     Int?
-  occurred_at String
+  occurred_at DateTime    @db.Timestamp(6)
   catalog     FoodCatalog @relation(fields: [catalog_id], references: [id])
   meal        Meal?       @relation(fields: [meal_id], references: [id])
 
+  @@index([catalog_id], name: "idx_pantry_catalog_id")
   @@map("pantry_transactions")
 }
 
 model Goal {
   id         Int      @id @default(autoincrement())
   name       String
-  start_date String
-  end_date   String
+  start_date DateTime @db.Date
+  end_date   DateTime @db.Date
   protein_g  Float?
   carbs_g    Float?
   fat_g      Float?

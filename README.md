@@ -15,9 +15,13 @@ Khana runs on your Mac and you interact with it remotely from your phone using t
 
 ```
 Your phone
-  ├── Claude.ai (mobile) ──remote──► Claude Code (Mac) ──► khana CLI ──► food.db
+  ├── Claude.ai (mobile) ──remote──► Claude Code (Mac) ──► khana CLI ──► Supabase
   └── Safari / Chrome ───Tailscale──► Dashboard (localhost:47320)
 ```
+
+Your data lives in a [Supabase](https://supabase.com) Postgres database, so it
+survives losing the Mac and is reachable from anywhere. Meal and label photos
+stay on the Mac under `data/images/`.
 
 ---
 
@@ -28,6 +32,9 @@ On your Mac:
 - Node.js 20+
 - [Claude Code](https://claude.ai/code) installed and logged in
 - [Tailscale](https://tailscale.com) installed and connected
+
+Plus a free [Supabase](https://supabase.com) project — setup asks for its
+Postgres connection string.
 
 On your phone:
 - Claude app (iOS or Android) with Claude Code remote access enabled
@@ -48,9 +55,12 @@ claude
 
 Then ask Claude:
 
-> "Set up Khana for the first time — install dependencies, create the database, and start the servers."
+> "Set up Khana for the first time — install dependencies, connect the database, and start the servers."
 
-Claude will install all dependencies, create `server/.env`, initialize the database, and start both servers.
+Claude will install all dependencies, apply the schema to your Supabase project, write `server/.env` with your connection string, and start both servers.
+
+Coming from an older SQLite version of Khana? See
+[CONTRIBUTING.md](CONTRIBUTING.md#migrating-from-sqlite) for the one-shot import.
 
 ### 2. Connect Claude Code to your phone
 

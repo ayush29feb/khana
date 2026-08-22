@@ -1,13 +1,27 @@
-import { PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
 import { buildConnection, toGlobalId } from '../relay.js';
 import { catalogItemToGql } from './catalog.js';
 
-// SQLAlchemy stores datetimes as "2026-03-25 08:00:00.000000"
+// logged_at is `timestamp without time zone` holding local wall-clock time, so
+// it is rendered as a naive string in SQL and parsed as local time here. Going
+// through a Date on the driver side would reinterpret it as UTC and shift every
+// meal by the machine's offset.
 function parseDate(s: string): Date {
   return new Date(s.replace(' ', 'T').replace(/(\.\d{3})\d+/, '$1'));
 }
 
-type DBMeal = {
+export const MEAL_COLS = Prisma.sql`
+  id, name,
+  to_char(logged_at, 'YYYY-MM-DD HH24:MI:SS.MS') AS logged_at,
+  protein_g, carbs_g, fat_g, calories, is_estimate, notes, photo_path
+`;
+
+/** Half-open [from 00:00, to+1day 00:00) so no timestamp falls through the gap. */
+export function dayRange(from: string, to: string): Prisma.Sql {
+  return Prisma.sql`logged_at >= ${from}::date AND logged_at < (${to}::date + interval '1 day')`;
+}
+
+export type DBMeal = {
   id: number;
   name: string;
   logged_at: string;
@@ -15,7 +29,7 @@ type DBMeal = {
   carbs_g: number;
   fat_g: number;
   calories: number | null;
-  is_estimate: number | boolean;
+  is_estimate: boolean;
   notes: string | null;
   photo_path: string | null;
 };
@@ -43,20 +57,20 @@ export function mealResolvers(prisma: PrismaClient) {
         args: { first?: number; after?: string; date?: string; dateFrom?: string; dateTo?: string }
       ) {
         const limit = args.first ?? 200;
-        const cols = `id, name, substr(logged_at,1,23) as logged_at, protein_g, carbs_g, fat_g, calories, is_estimate, notes, photo_path`;
-        let sql: string;
-        if (args.dateFrom && args.dateTo) {
-          const start = args.dateFrom + ' 00:00:00';
-          const end = args.dateTo + ' 23:59:59.999999';
-          sql = `SELECT ${cols} FROM meals WHERE logged_at >= '${start}' AND logged_at <= '${end}' ORDER BY logged_at ASC LIMIT ${limit}`;
-        } else if (args.date) {
-          const start = args.date + ' 00:00:00';
-          const end = args.date + ' 23:59:59.999999';
-          sql = `SELECT ${cols} FROM meals WHERE logged_at >= '${start}' AND logged_at <= '${end}' ORDER BY logged_at ASC LIMIT ${limit}`;
-        } else {
-          sql = `SELECT ${cols} FROM meals ORDER BY logged_at DESC LIMIT ${limit}`;
-        }
-        const rows = await prisma.$queryRawUnsafe<DBMeal[]>(sql);
+        const from = args.dateFrom && args.dateTo ? args.dateFrom : args.date;
+        const to = args.dateFrom && args.dateTo ? args.dateTo : args.date;
+
+        const rows = from && to
+          ? await prisma.$queryRaw<DBMeal[]>`
+              SELECT ${MEAL_COLS} FROM meals
+              WHERE ${dayRange(from, to)}
+              ORDER BY logged_at ASC LIMIT ${limit}
+            `
+          : await prisma.$queryRaw<DBMeal[]>`
+              SELECT ${MEAL_COLS} FROM meals
+              ORDER BY logged_at DESC LIMIT ${limit}
+            `;
+
         return buildConnection(rows.map(mealToGql), 'Meal');
       },
     },
@@ -73,7 +87,7 @@ export function mealResolvers(prisma: PrismaClient) {
           health_notes: string | null;
           category: string | null;
         };
-        const txns = await prisma.$queryRawUnsafe<TxnRow[]>(`
+        const txns = await prisma.$queryRaw<TxnRow[]>`
           SELECT pt.id, pt.catalog_id, pt.delta,
                  fc.name, fc.brand, fc.serving_size_g,
                  fc.protein_per_serving, fc.carbs_per_serving,
@@ -81,7 +95,7 @@ export function mealResolvers(prisma: PrismaClient) {
           FROM pantry_transactions pt
           JOIN food_catalog fc ON fc.id = pt.catalog_id
           WHERE pt.meal_id = ${meal.id} AND pt.reason = 'meal'
-        `);
+        `;
         return txns.map((t) => ({
           catalogItem: catalogItemToGql({
             id: t.catalog_id, name: t.name, brand: t.brand,

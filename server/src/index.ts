@@ -1,6 +1,7 @@
 import { createServer, IncomingMessage, ServerResponse } from 'node:http';
 import { createReadStream, existsSync, mkdirSync, createWriteStream } from 'node:fs';
 import { extname, join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createYoga, createSchema } from 'graphql-yoga';
 import { PrismaClient } from '@prisma/client';
 import Busboy from 'busboy';
@@ -10,9 +11,12 @@ import { buildResolvers } from './resolvers/index.js';
 const prisma = new PrismaClient();
 const port = parseInt(process.env.PORT ?? '47321', 10);
 
-// Derive images root as a sibling of the DB file
-const dbPath = (process.env.DATABASE_URL ?? '').replace(/^file:/, '');
-const imagesRoot = join(dirname(dbPath), 'images');
+// Photos stay on local disk while the database lives in Supabase, so the images
+// root comes from the repo layout rather than from DATABASE_URL. This file sits
+// at <repo>/server/{src,dist}/index, hence two levels up.
+const repoRoot = process.env.KHANA
+  ?? join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const imagesRoot = process.env.KHANA_IMAGES_ROOT ?? join(repoRoot, 'data', 'images');
 
 const MIME: Record<string, string> = {
   '.jpg':  'image/jpeg',
@@ -54,9 +58,9 @@ async function handleUpload(req: IncomingMessage, res: ServerResponse, prisma: P
   }
 
   if (category === 'meal') {
-    await prisma.$executeRawUnsafe(`UPDATE meals SET photo_path = '${relPath}' WHERE id = ${id}`);
+    await prisma.$executeRaw`UPDATE meals SET photo_path = ${relPath} WHERE id = ${id}`;
   } else {
-    await prisma.$executeRawUnsafe(`UPDATE food_catalog SET label_photo_path = '${relPath}' WHERE id = ${id}`);
+    await prisma.$executeRaw`UPDATE food_catalog SET label_photo_path = ${relPath} WHERE id = ${id}`;
   }
 
   res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });

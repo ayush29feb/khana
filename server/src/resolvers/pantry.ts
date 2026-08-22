@@ -3,7 +3,7 @@ import { buildConnection, toGlobalId } from '../relay.js';
 import { catalogItemToGql } from './catalog.js';
 
 type PantryRow = {
-  catalog_id: bigint | number;
+  catalog_id: number;
   name: string;
   brand: string;
   protein_per_serving: number;
@@ -48,7 +48,7 @@ export function pantryResolvers(prisma: PrismaClient) {
 
       async pantryProteinTotal() {
         const rows = await prisma.$queryRaw<{ total: number }[]>`
-          SELECT COALESCE(SUM(protein_available), 0) as total FROM pantry
+          SELECT COALESCE(SUM(protein_available), 0)::float8 as total FROM pantry
         `;
         return Number(rows[0]?.total ?? 0);
       },

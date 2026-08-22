@@ -7,21 +7,25 @@ food-tracker/
 ├── cli/          # Python CLI — all data entry
 ├── server/       # Node.js GraphQL server — reads DB, serves dashboard API + images
 ├── dashboard/    # React/Relay SPA — visualization
-└── data/         # SQLite database + uploaded images (gitignored)
-    ├── food.db
+├── supabase/
+│   └── migrations/   # Canonical schema, applied to the Supabase project
+└── data/         # Uploaded images (gitignored)
     └── images/
         ├── meals/{id}.jpg
         └── catalog/{id}.jpg
 ```
 
+The database is Supabase Postgres. Only images live on local disk — they are
+stored by relative path (`meals/42.jpg`) in the DB and served off the Mac.
+
 ### How the pieces connect
 
 ```
-CLI (Python/SQLAlchemy)
-    └── writes → data/food.db
+CLI (Python/SQLAlchemy + psycopg)
+    └── writes → Supabase Postgres  (via DATABASE_URL in server/.env)
 
 GraphQL Server (Node.js/Prisma + graphql-yoga)
-    ├── reads → data/food.db  (via DATABASE_URL env var)
+    ├── reads → Supabase Postgres  (via DATABASE_URL env var)
     ├── serves → GET /images/*  (static files from data/images/)
     ├── handles → POST /upload/{meal|catalog}/{id}  (image upload)
     └── exposes → POST /graphql
@@ -39,7 +43,7 @@ The CLI and server never conflict — the CLI only writes, the server only reads
 
 ## Database Schema
 
-Four tables in `data/food.db`:
+Four tables in the Supabase `public` schema:
 
 | Table | Purpose |
 |---|---|
@@ -48,8 +52,41 @@ Four tables in `data/food.db`:
 | `meals` | Logged meals with total macros |
 | `goals` | Nutrition goals with date ranges and macro targets |
 
-**Pantry state** is derived: `SUM(delta)` per `catalog_id` across all transactions.  
+**Pantry state** is derived: the `pantry` view sums `delta` per `catalog_id`, keeping rows with at least 0.05 servings left.  
 **Meal ingredients** link meals to pantry transactions (`meal_id` FK on `pantry_transactions`).
+
+`supabase/migrations/` is the canonical definition. Apply it with
+`supabase db push`, or by pasting the SQL into the Supabase dashboard's SQL
+editor. The SQLAlchemy models in `cli/food_tracker/models.py` mirror it; on
+Postgres the CLI verifies the tables exist rather than creating them.
+
+RLS is enabled on every table with no policies, and the `anon` /
+`authenticated` roles have their grants revoked — nothing reaches this data
+through Supabase's public API. Both the CLI and the server connect with the
+Postgres role in `DATABASE_URL`, which bypasses RLS.
+
+### Timestamps
+
+`meals.logged_at` and `pantry_transactions.occurred_at` are `timestamp without
+time zone` holding **local wall-clock** time. SQL renders them as naive strings
+(`to_char(...)`) and JS parses them as local time. Letting the driver hand back
+a `Date` would reinterpret them as UTC and shift every meal by the machine's
+offset.
+
+### Migrating from SQLite
+
+Older versions of Khana stored everything in `data/food.db`. To import that
+database into Supabase:
+
+```bash
+cd cli
+uv run python scripts/migrate_sqlite_to_supabase.py ../data/food.db --dry-run
+uv run python scripts/migrate_sqlite_to_supabase.py ../data/food.db
+```
+
+Row IDs are preserved, so existing files under `data/images/` (named by record
+ID) keep matching their records. The script refuses to run if the target tables
+already hold rows unless you pass `--force`.
 
 ---
 
@@ -57,10 +94,10 @@ Four tables in `data/food.db`:
 
 | Layer | Tech |
 |---|---|
-| CLI | Python 3.11+, Typer, SQLAlchemy 2, SQLite |
+| CLI | Python 3.11+, Typer, SQLAlchemy 2, psycopg 3 |
 | Server | Node.js, TypeScript, graphql-yoga, Prisma 5, Busboy |
 | Dashboard | React 18, Relay, Vite, React Router, TypeScript |
-| Database | SQLite (single file, no server) |
+| Database | Supabase Postgres |
 
 ---
 
@@ -71,12 +108,18 @@ Four tables in `data/food.db`:
 - Python 3.11+
 - Node.js 20+
 - npm
+- A Supabase project with `supabase/migrations/` applied
 
 ### CLI
 
 ```bash
-./setup.sh   # first-time setup (installs uv, syncs deps, inits DB)
+./setup.sh   # installs uv, syncs deps, writes server/.env, verifies the schema
 ```
+
+Setup prompts for your Supabase connection string (Dashboard → Connect →
+ORMs/Prisma). Use the **session pooler** on port 5432: it is IPv4-friendly and
+supports prepared statements. The transaction pooler (6543) works too — append
+`?pgbouncer=true`.
 
 After setup, run CLI commands with:
 ```bash
@@ -89,10 +132,13 @@ Or run directly: `cd cli && uv run python -m food_tracker.main`
 
 ```bash
 cd server
-npm install
+npm install          # postinstall runs `prisma generate`
 cp .env.example .env
-# Edit .env: set DATABASE_URL=file:///absolute/path/to/data/food.db
+# Edit .env: set DATABASE_URL to your Supabase connection string
 ```
+
+`server/.env` is the single source of truth for the connection — the Python CLI
+reads it too when `DATABASE_URL` isn't already in the environment.
 
 ### Dashboard
 
@@ -348,15 +394,19 @@ cd server && npm test
 
 ## Data Location
 
-All persistent data lives in `data/` (gitignored):
+Records live in Supabase. Images live on local disk under `data/` (gitignored):
 
 ```
 data/
-├── food.db              # SQLite database
 ├── backup/              # manual backups
 └── images/
     ├── meals/{id}.jpg
     └── catalog/{id}.jpg
 ```
 
-The server derives the images path from `DATABASE_URL`: it uses the same directory as the `.db` file. If you move the database, update `server/.env` and the images will follow.
+Both the CLI and the server resolve the images directory from the repo root —
+`$KHANA` when set, otherwise walking up from the source file. The server accepts
+`KHANA_IMAGES_ROOT` to override it outright.
+
+Because image filenames are record IDs, keep `data/images/` and the database in
+sync: restoring one without the other leaves photos pointing at the wrong rows.

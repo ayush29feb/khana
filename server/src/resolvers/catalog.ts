@@ -22,10 +22,13 @@ export function catalogResolvers(prisma: PrismaClient) {
         const take = args.first ?? 100;
         let items;
         if (args.search) {
+          // ILIKE, because SQLite's LIKE was case-insensitive and Postgres' is not.
           const s = `%${args.search}%`;
-          items = await prisma.$queryRawUnsafe<any[]>(
-            `SELECT * FROM food_catalog WHERE name LIKE '${s}' OR brand LIKE '${s}' ORDER BY name ASC LIMIT ${take}`
-          );
+          items = await prisma.$queryRaw<any[]>`
+            SELECT * FROM food_catalog
+            WHERE name ILIKE ${s} OR brand ILIKE ${s}
+            ORDER BY name ASC LIMIT ${take}
+          `;
         } else {
           items = await prisma.foodCatalog.findMany({
             orderBy: { name: 'asc' },
